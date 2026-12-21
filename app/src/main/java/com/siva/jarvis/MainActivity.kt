@@ -47,12 +47,12 @@ class MainActivity:ComponentActivity(){
  override fun onCreate(b:Bundle?){super.onCreate(b)
   tts=TextToSpeech(this){if(it==TextToSpeech.SUCCESS){tts.language=Locale.UK;tts.setPitch(0.85f);tts.setSpeechRate(1.0f)}}
   requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS),1)
-  memoryText.value=prefs.getString("memory","")?:""
+  memoryText.value=prefs.getString("memory","")?:"";(prefs.getString("chatlog","")?:"").split("\n").filter{it.isNotBlank()}.forEach{log.add(it)}
   setContent{JarvisUI()}
  }
  override fun onDestroy(){recognizer?.destroy();tts.shutdown();scope.cancel();super.onDestroy()}
 
- fun speak(t:String){reply.value=t;log.add(0,"JARVIS: $t");tts.speak(t,TextToSpeech.QUEUE_FLUSH,null,"jarvis")}
+ fun speak(t:String){reply.value=t;log.add(0,"JARVIS: $t");prefs.edit().putString("chatlog",log.take(50).joinToString("\n")).apply();tts.speak(t,TextToSpeech.QUEUE_FLUSH,null,"jarvis")}
  fun addLog(t:String){log.add(0,t)}
 
  fun listenOnce(){
@@ -124,8 +124,11 @@ class MainActivity:ComponentActivity(){
   val key=prefs.getString("gemini_key","")?:""
   if(key.isBlank())return "Add your free Gemini API key in AI Configuration below, sir. Phone commands work without it."
   val sys="You are JARVIS. Mode=${mode.value}. Calm, short spoken reply, 1-3 sentences unless study/developer. Memory: ${memoryText.value.take(800)}"
+  val hist=try{JSONArray(prefs.getString("history","[]"))}catch(e:Exception){JSONArray()}
+  hist.put(JSONObject().put("role","user").put("parts",JSONArray().put(JSONObject().put("text",prompt))))
+  while(hist.length()>20)hist.remove(0)
   val body=JSONObject().put("systemInstruction",JSONObject().put("parts",JSONArray().put(JSONObject().put("text",sys))))
-   .put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",prompt))))).toString()
+   .put("contents",hist).toString()
   val models=listOf("gemini-3.5-flash-lite","gemini-3.8-flash","gemini-flash-latest")
 var lastErr=""
 for(model in models){ try{ return callGemini(model,key,body) }catch(e:Exception){ lastErr=e.message?:""; if(!lastErr.contains("503")&&!lastErr.contains("429")) throw e } }
@@ -137,7 +140,13 @@ val c=URL("https://generativelanguage.googleapis.com/v1beta/models/"+model+":gen
   c.outputStream.use{it.write(body.toByteArray())}
   val txt=(if(c.responseCode in 200..299)c.inputStream else c.errorStream).bufferedReader().readText()
   if(c.responseCode !in 200..299)throw Exception("Gemini ${c.responseCode}")
-  return JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+  val ans=JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+  val h2=try{JSONArray(prefs.getString("history","[]"))}catch(e:Exception){JSONArray()}
+  h2.put(JSONObject().put("role","user").put("parts",JSONArray().put(JSONObject().put("text",prompt))))
+  h2.put(JSONObject().put("role","model").put("parts",JSONArray().put(JSONObject().put("text",ans))))
+  while(h2.length()>20)h2.remove(0)
+  prefs.edit().putString("history",h2.toString()).apply()
+  return ans
  }
 
  @Composable fun JarvisUI(){
