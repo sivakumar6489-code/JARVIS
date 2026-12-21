@@ -52,7 +52,7 @@ class MainActivity:ComponentActivity(){
    override fun onDone(id:String?){if(micOn.value)scope.launch{delay(400);if(micOn.value)listenOnce()}}
    override fun onError(id:String?){}
   })}}
-  requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS),1)
+  requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS,Manifest.permission.CALL_PHONE,Manifest.permission.READ_CONTACTS),1)
   memoryText.value=prefs.getString("memory","")?:"";(prefs.getString("chatlog","")?:"").split("\n").filter{it.isNotBlank()}.forEach{log.add(it)}
   setContent{JarvisUI()}
  }
@@ -100,6 +100,13 @@ class MainActivity:ComponentActivity(){
   return false
  }
 
+ fun findNumber(name:String):String?{
+  val uri=android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+  val cur=contentResolver.query(uri,arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER,android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),null,null,null)?:return null
+  var best:String?=null
+  while(cur.moveToNext()){val n=cur.getString(1)?:"";if(n.contains(name,true)){best=cur.getString(0);break}}
+  cur.close();return best?.filter{it.isDigit()||it=='+'}
+ }
  fun handle(raw:String){
   val cmd=raw.lowercase().trim().removePrefix("jarvis").trim(' ',',')
   addLog("YOU: $raw"); status.value="Thinking"
@@ -124,6 +131,11 @@ class MainActivity:ComponentActivity(){
    cmd.contains("timer")->runTask("Timer",4){val n=Regex("\\d+").find(cmd)?.value?.toIntOrNull()?:1;val sec=if(cmd.contains("minute"))n*60 else n;startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH,sec).putExtra(AlarmClock.EXTRA_SKIP_UI,false));"Timer started for $n ${if(cmd.contains("minute"))"minutes" else "seconds"}, sir."}
    cmd.contains("youtube")&&cmd.contains("search")->runTask("YouTube search",8){val q=cmd.substringAfter("search").replace("for","").trim();startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results?search_query="+Uri.encode(q))));"Searching YouTube for $q, sir. Tap the result you want, or enable Accessibility and say tap, then the title."}
    cmd.startsWith("search ")->runTask("Web search",5){val q=cmd.removePrefix("search ").trim();startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.google.com/search?q="+Uri.encode(q))));"Searching for $q, sir."}
+   cmd.startsWith("call ")->runTask("Call",6){val name=cmd.removePrefix("call ").trim();val num=findNumber(name);if(num==null)"I could not find $name in contacts, sir." else {startActivity(Intent(Intent.ACTION_CALL,Uri.parse("tel:$num")));"Calling $name, sir."}}
+   cmd.startsWith("whatsapp ")->runTask("WhatsApp",8){val rest=raw.substringAfter("whatsapp",raw).trim();val name=rest.substringBefore(",").substringBefore(" ").trim();val msg=rest.substringAfter(",",rest.substringAfter(name,"")).trim().ifBlank{"Hi"};val num=findNumber(name)?.replace("+","")?.let{if(it.length==10)"91$it" else it};if(num==null)"I could not find $name in contacts, sir." else {startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://wa.me/$num?text="+Uri.encode(msg))));"WhatsApp chat ready for $name, sir. Press send to confirm."}}
+   cmd.contains("remind me in")->runTask("Reminder",5){val n=Regex("\\d+").find(cmd)?.value?.toIntOrNull()?:10;val what=cmd.substringAfter("to ",cmd).trim();val cal=java.util.Calendar.getInstance();cal.add(java.util.Calendar.MINUTE,n);startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR,cal.get(java.util.Calendar.HOUR_OF_DAY)).putExtra(AlarmClock.EXTRA_MINUTES,cal.get(java.util.Calendar.MINUTE)).putExtra(AlarmClock.EXTRA_MESSAGE,"Reminder: $what").putExtra(AlarmClock.EXTRA_SKIP_UI,true));"Reminder set in $n minutes, sir: $what"}
+   cmd.startsWith("play ")&&cmd.contains("youtube")->runTask("YouTube play",8){val q=cmd.removePrefix("play ").replace("on youtube","").trim();startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results?search_query="+Uri.encode(q))));"Searching YouTube for $q, sir."}
+   cmd.contains("notification")->runTask("Notifications",4){if(NotifService.recent.isEmpty())"No notifications captured yet, sir. Enable JARVIS in Notification Access settings." else NotifService.recent.take(3).joinToString(". ")}
    cmd.startsWith("open ")->runTask("Open app",5){val name=cmd.removePrefix("open ").trim();if(openAppByName(name))"Opening $name, sir." else "I could not find an app called $name, sir."}
    cmd.contains("time")->{speak("Time is "+SimpleDateFormat("h:mm a",Locale.ENGLISH).format(Date())+", sir.")}
    else->runTask("Gemini thinking",15){askGemini(raw)}
