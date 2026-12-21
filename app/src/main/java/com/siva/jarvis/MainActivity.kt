@@ -82,6 +82,8 @@ class MainActivity:ComponentActivity(){
  }
 
  fun openAppByName(q:String):Boolean{
+  val known=mapOf("youtube" to "com.google.android.youtube","instagram" to "com.instagram.android","whatsapp" to "com.whatsapp","chrome" to "com.android.chrome","telegram" to "org.telegram.messenger","spotify" to "com.spotify.music","gmail" to "com.google.android.gm","maps" to "com.google.android.apps.maps","camera" to "com.sec.android.app.camera","settings" to "com.android.settings","termux" to "com.termux","github" to "com.github.android")
+  known[q.lowercase()]?.let{pkg->packageManager.getLaunchIntentForPackage(pkg)?.let{startActivity(it);return true}}
   val pm=packageManager; val apps=pm.getInstalledApplications(0)
   val hit=apps.firstOrNull{pm.getApplicationLabel(it).toString().equals(q,true)}?:apps.firstOrNull{pm.getApplicationLabel(it).toString().contains(q,true)}
   if(hit!=null){val i=pm.getLaunchIntentForPackage(hit.packageName);if(i!=null){startActivity(i);return true}}
@@ -136,7 +138,7 @@ class MainActivity:ComponentActivity(){
   val cyan=Color(0xFF00D4FF); var tab by remember{mutableStateOf("Home")}; var typed by remember{mutableStateOf("")}; var key by remember{mutableStateOf(prefs.getString("gemini_key","")?:"")}
   val pulse=rememberInfiniteTransition(label="p"); val scale by pulse.animateFloat(0.92f,1.08f,infiniteRepeatable(tween(if(listening.value)500 else 1800),RepeatMode.Reverse),label="s")
   MaterialTheme(colorScheme=darkColorScheme(primary=cyan,background=Color.Black,surface=Color(0xFF11161D))){
-   Column(Modifier.fillMaxSize().background(Color.Black).padding(16.dp)){
+   Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().padding(16.dp)){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("J.A.R.V.I.S",color=cyan,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(SimpleDateFormat("h:mm a",Locale.ENGLISH).format(Date()),color=Color.White)}
     Text(status.value+"  •  "+mode.value,color=Color.Gray)
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical=8.dp)){listOf("Home","Tasks","Memory","Apps","AI","Permissions").forEach{t->Button(onClick={tab=t},colors=ButtonDefaults.buttonColors(containerColor=if(tab==t)cyan else Color.DarkGray),modifier=Modifier.padding(end=6.dp)){Text(t,color=Color.Black)}}}
