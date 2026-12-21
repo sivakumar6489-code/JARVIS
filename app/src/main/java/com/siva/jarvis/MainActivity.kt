@@ -11,6 +11,7 @@ import android.os.*
 import android.provider.*
 import android.speech.*
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,11 +42,16 @@ class MainActivity:ComponentActivity(){
  val status=mutableStateOf("Standby"); val reply=mutableStateOf("Hello sir. I am JARVIS."); val task=mutableStateOf("No active task")
  val progress=mutableStateOf(0f); val eta=mutableStateOf("--"); val listening=mutableStateOf(false); val micOn=mutableStateOf(false)
  val mode=mutableStateOf("NORMAL"); val log=mutableStateListOf<String>(); val memoryText=mutableStateOf("")
- private var torchOn=false; private var job:Job?=null
+ private var torchOn=false; private var job:Job?=null; private var lastTalk=0L
  private val prefs by lazy{getSharedPreferences("jarvis",MODE_PRIVATE)}
 
  override fun onCreate(b:Bundle?){super.onCreate(b)
-  tts=TextToSpeech(this){if(it==TextToSpeech.SUCCESS){tts.language=Locale.UK;tts.setPitch(0.85f);tts.setSpeechRate(1.0f)}}
+  tts=TextToSpeech(this){if(it==TextToSpeech.SUCCESS){tts.language=Locale.UK;tts.setPitch(0.85f);tts.setSpeechRate(1.0f);
+  tts.setOnUtteranceProgressListener(object:UtteranceProgressListener(){
+   override fun onStart(id:String?){}
+   override fun onDone(id:String?){if(micOn.value)scope.launch{delay(400);if(micOn.value)listenOnce()}}
+   override fun onError(id:String?){}
+  })}}
   requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS),1)
   memoryText.value=prefs.getString("memory","")?:"";(prefs.getString("chatlog","")?:"").split("\n").filter{it.isNotBlank()}.forEach{log.add(it)}
   setContent{JarvisUI()}
@@ -61,7 +67,11 @@ class MainActivity:ComponentActivity(){
   recognizer?.destroy(); recognizer=SpeechRecognizer.createSpeechRecognizer(this)
   recognizer?.setRecognitionListener(object:RecognitionListener{
    override fun onReadyForSpeech(p:Bundle?){listening.value=true;status.value="Listening"}
-   override fun onResults(r:Bundle?){listening.value=false;val txt=r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?:"";if(txt.isNotBlank())handle(txt);else if(micOn.value)listenOnce()}
+   override fun onResults(r:Bundle?){listening.value=false;val txt=r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?:"";if(txt.isNotBlank()){
+     val low=txt.lowercase(); val fresh=System.currentTimeMillis()-lastTalk<30000
+     if(!micOn.value||low.contains("jarvis")||fresh){lastTalk=System.currentTimeMillis();handle(txt)}
+     else if(micOn.value)listenOnce()
+    }else if(micOn.value)listenOnce()}
    override fun onError(e:Int){listening.value=false;status.value="Standby";if(micOn.value&&e!=SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)scope.launch{delay(600);if(micOn.value)listenOnce()}}
    override fun onBeginningOfSpeech(){};override fun onRmsChanged(v:Float){};override fun onBufferReceived(b:ByteArray?){}
    override fun onEndOfSpeech(){listening.value=false};override fun onPartialResults(p:Bundle?){};override fun onEvent(t:Int,p:Bundle?){}
@@ -123,7 +133,7 @@ class MainActivity:ComponentActivity(){
  fun askGemini(prompt:String):String{
   val key=prefs.getString("gemini_key","")?:""
   if(key.isBlank())return "Add your free Gemini API key in AI Configuration below, sir. Phone commands work without it."
-  val sys="You are JARVIS. Mode=${mode.value}. Calm, short spoken reply, 1-3 sentences unless study/developer. Memory: ${memoryText.value.take(800)}"
+  val sys="You are JARVIS. Mode=${mode.value}. Reply in English only. Calm, short spoken reply, 1-3 sentences unless study/developer. Memory: ${memoryText.value.take(800)}"
   val hist=try{JSONArray(prefs.getString("history","[]"))}catch(e:Exception){JSONArray()}
   hist.put(JSONObject().put("role","user").put("parts",JSONArray().put(JSONObject().put("text",prompt))))
   while(hist.length()>20)hist.remove(0)
