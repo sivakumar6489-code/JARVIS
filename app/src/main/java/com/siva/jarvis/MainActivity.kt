@@ -107,6 +107,49 @@ class MainActivity:ComponentActivity(){
   while(cur.moveToNext()){val n=cur.getString(1)?:"";if(n.contains(name,true)){best=cur.getString(0);break}}
   cur.close();return best?.filter{it.isDigit()||it=='+'}
  }
+
+ fun sdPrefs()=getSharedPreferences("selfdev",MODE_PRIVATE)
+ fun http(url:String,method:String="GET",body:String?=null,token:String?=null):String{
+  val c=java.net.URL(url).openConnection() as java.net.HttpURLConnection
+  c.requestMethod=method;c.connectTimeout=30000;c.readTimeout=120000
+  c.setRequestProperty("Content-Type","application/json")
+  if(token!=null)c.setRequestProperty("Authorization","Bearer $token")
+  if(body!=null){c.doOutput=true;c.outputStream.write(body.toByteArray())}
+  val stream=if(c.responseCode in 200..299)c.inputStream else c.errorStream
+  return stream.bufferedReader().readText()
+ }
+ fun geminiText(prompt:String):String{
+  val key=sdPrefs().getString("gemini","")?:""
+  if(key.isBlank())return "ERROR: Say set gemini key first, sir."
+  val body=org.json.JSONObject().put("contents",org.json.JSONArray().put(org.json.JSONObject().put("parts",org.json.JSONArray().put(org.json.JSONObject().put("text",prompt))))).toString()
+  val r=http("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key","POST",body)
+  return try{org.json.JSONObject(r).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")}catch(e:Exception){"ERROR: "+r.take(200)}
+ }
+ fun selfDev(task:String):String{
+  val token=sdPrefs().getString("ghtoken","")?:""
+  if(token.isBlank())return "ERROR: Say set github token first, sir."
+  val api="https://api.github.com/repos/sivakumar6489-code/JARVIS/contents/app/src/main/java/com/siva/jarvis/MainActivity.kt"
+  val cur=org.json.JSONObject(http(api,token=token))
+  val sha=cur.getString("sha")
+  val code=String(android.util.Base64.decode(cur.getString("content"),android.util.Base64.DEFAULT))
+  val prompt="You are upgrading an Android Kotlin Jetpack Compose app called JARVIS. Below is the complete MainActivity.kt. Implement ONLY this upgrade: $task\nRules: keep all existing features, package, class names and signing. English voice only. Return ONLY the complete updated Kotlin file, no explanation, no markdown fences.\n\n$code"
+  var newCode=geminiText(prompt).trim()
+  newCode=newCode.removePrefix("```kotlin").removePrefix("```").removeSuffix("```").trim()
+  if(!newCode.contains("class MainActivity")||newCode.length<code.length/2)return "ERROR: Generated code failed safety check. Nothing was pushed, sir."
+  val put=org.json.JSONObject().put("message","JARVIS self-upgrade: $task").put("content",android.util.Base64.encodeToString(newCode.toByteArray(),android.util.Base64.NO_WRAP)).put("sha",sha).toString()
+  val r=http(api,"PUT",put,token)
+  return if(r.contains("commit"))"Upgrade pushed, sir. GitHub is building it. Wait 3 minutes, then say download update." else "ERROR: "+r.take(200)
+ }
+ fun downloadUpdate():String{
+  val token=sdPrefs().getString("ghtoken","")?:""
+  val r=org.json.JSONObject(http("https://api.github.com/repos/sivakumar6489-code/JARVIS/actions/artifacts?name=JARVIS-APK&per_page=1",token=token))
+  val art=r.getJSONArray("artifacts").getJSONObject(0)
+  val c=java.net.URL(art.getString("archive_download_url")).openConnection() as java.net.HttpURLConnection
+  c.setRequestProperty("Authorization","Bearer $token");c.instanceFollowRedirects=true
+  val zip=java.util.zip.ZipInputStream(c.inputStream);var e=zip.nextEntry
+  while(e!=null){if(e.name.endsWith(".apk")){val f=java.io.File("/sdcard/Download/JARVIS-update.apk");f.outputStream().use{zip.copyTo(it)};return "Update downloaded to Downloads as JARVIS-update.apk, sir. Tap it and press Update."};e=zip.nextEntry}
+  return "ERROR: No APK found in build, sir."
+ }
  fun handle(raw:String){
   val cmd=raw.lowercase().trim().removePrefix("jarvis").trim(' ',',')
   addLog("YOU: $raw"); status.value="Thinking"
@@ -136,6 +179,11 @@ class MainActivity:ComponentActivity(){
    cmd.contains("remind me in")->runTask("Reminder",5){val n=Regex("\\d+").find(cmd)?.value?.toIntOrNull()?:10;val what=cmd.substringAfter("to ",cmd).trim();val cal=java.util.Calendar.getInstance();cal.add(java.util.Calendar.MINUTE,n);startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR,cal.get(java.util.Calendar.HOUR_OF_DAY)).putExtra(AlarmClock.EXTRA_MINUTES,cal.get(java.util.Calendar.MINUTE)).putExtra(AlarmClock.EXTRA_MESSAGE,"Reminder: $what").putExtra(AlarmClock.EXTRA_SKIP_UI,true));"Reminder set in $n minutes, sir: $what"}
    cmd.startsWith("play ")&&cmd.contains("youtube")->runTask("YouTube play",8){val q=cmd.removePrefix("play ").replace("on youtube","").trim();startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results?search_query="+Uri.encode(q))));"Searching YouTube for $q, sir."}
    cmd.contains("notification")->runTask("Notifications",4){if(NotifService.recent.isEmpty())"No notifications captured yet, sir. Enable JARVIS in Notification Access settings." else NotifService.recent.take(3).joinToString(". ")}
+   cmd.startsWith("set github token ")->runTask("Save token",3){sdPrefs().edit().putString("ghtoken",raw.substringAfter("token ").trim()).apply();"GitHub token saved inside JARVIS only, sir."}
+   cmd.startsWith("set gemini key ")->runTask("Save key",3){sdPrefs().edit().putString("gemini",raw.substringAfter("key ").trim()).apply();"Gemini key saved for self development, sir."}
+   cmd.contains("what upgrades")||cmd.contains("upgrade list")->runTask("Upgrades",15){geminiText("You are JARVIS, an Android assistant app with voice, wake word, memory, call, WhatsApp, reminders, notifications. Suggest exactly 5 realistic next upgrades for a Samsung Android phone. Numbered list, one short line each, English only.")}
+   cmd.startsWith("approve upgrade")->runTask("Self upgrade",120){selfDev(raw.substringAfter("approve upgrade").trim().ifBlank{"improve yourself"})}
+   cmd.contains("download update")->runTask("Download update",30){downloadUpdate()}
    cmd.startsWith("open ")->runTask("Open app",5){val name=cmd.removePrefix("open ").trim();if(openAppByName(name))"Opening $name, sir." else "I could not find an app called $name, sir."}
    cmd.contains("time")->{speak("Time is "+SimpleDateFormat("h:mm a",Locale.ENGLISH).format(Date())+", sir.")}
    else->runTask("Gemini thinking",15){askGemini(raw)}
