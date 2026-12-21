@@ -121,7 +121,7 @@ class MainActivity:ComponentActivity(){
  fun geminiText(prompt:String):String{
   val key=sdPrefs().getString("gemini","")?:""
   if(key.isBlank())return "ERROR: Say set gemini key first, sir."
-  val body=org.json.JSONObject().put("contents",org.json.JSONArray().put(org.json.JSONObject().put("parts",org.json.JSONArray().put(org.json.JSONObject().put("text",prompt))))).toString()
+  val body=org.json.JSONObject().put("contents",org.json.JSONArray().put(org.json.JSONObject().put("parts",org.json.JSONArray().put(org.json.JSONObject().put("text",prompt))))).put("generationConfig",org.json.JSONObject().put("maxOutputTokens",65536).put("temperature",0)).toString()
   val r=http("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key","POST",body)
   return try{org.json.JSONObject(r).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")}catch(e:Exception){"ERROR: "+r.take(200)}
  }
