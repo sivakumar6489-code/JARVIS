@@ -131,10 +131,10 @@ class MainActivity:ComponentActivity(){
    .put("contents",hist).toString()
   val models=listOf("gemini-3.5-flash-lite","gemini-3.8-flash","gemini-flash-latest")
 var lastErr=""
-for(model in models){ try{ return callGemini(model,key,body) }catch(e:Exception){ lastErr=e.message?:""; if(!lastErr.contains("503")&&!lastErr.contains("429")) throw e } }
+for(model in models){ try{ return callGemini(model,key,body,prompt) }catch(e:Exception){ lastErr=e.message?:""; if(!lastErr.contains("503")&&!lastErr.contains("429")) throw e } }
 throw Exception(lastErr)
 }
-fun callGemini(model:String,key:String,body:String):String{
+fun callGemini(model:String,key:String,body:String,prompt:String):String{
 val c=URL("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent").openConnection() as HttpURLConnection
   c.requestMethod="POST";c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("x-goog-api-key",key);c.doOutput=true;c.connectTimeout=15000;c.readTimeout=30000
   c.outputStream.use{it.write(body.toByteArray())}
