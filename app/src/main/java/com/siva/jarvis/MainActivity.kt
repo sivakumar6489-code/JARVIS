@@ -1,0 +1,168 @@
+
+package com.siva.jarvis
+import android.Manifest
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.*
+import android.provider.*
+import android.speech.*
+import android.speech.tts.TextToSpeech
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+import org.json.*
+import java.net.*
+import java.text.SimpleDateFormat
+import java.util.*
+import kotlin.math.*
+
+class MainActivity:ComponentActivity(){
+ private lateinit var tts:TextToSpeech
+ private var recognizer:SpeechRecognizer?=null
+ private val scope=CoroutineScope(Dispatchers.Main+SupervisorJob())
+ // state bridged to Compose via mutableState in activity
+ val status=mutableStateOf("Standby"); val reply=mutableStateOf("Hello sir. I am JARVIS."); val task=mutableStateOf("No active task")
+ val progress=mutableStateOf(0f); val eta=mutableStateOf("--"); val listening=mutableStateOf(false); val micOn=mutableStateOf(false)
+ val mode=mutableStateOf("NORMAL"); val log=mutableStateListOf<String>(); val memoryText=mutableStateOf("")
+ private var torchOn=false; private var job:Job?=null
+ private val prefs by lazy{getSharedPreferences("jarvis",MODE_PRIVATE)}
+
+ override fun onCreate(b:Bundle?){super.onCreate(b)
+  tts=TextToSpeech(this){if(it==TextToSpeech.SUCCESS){tts.language=Locale.UK;tts.setPitch(0.85f);tts.setSpeechRate(1.0f)}}
+  requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS),1)
+  memoryText.value=prefs.getString("memory","")?:""
+  setContent{JarvisUI()}
+ }
+ override fun onDestroy(){recognizer?.destroy();tts.shutdown();scope.cancel();super.onDestroy()}
+
+ fun speak(t:String){reply.value=t;log.add(0,"JARVIS: $t");tts.speak(t,TextToSpeech.QUEUE_FLUSH,null,"jarvis")}
+ fun addLog(t:String){log.add(0,t)}
+
+ fun listenOnce(){
+  if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),1);speak("Microphone permission needed, sir.");return}
+  if(!SpeechRecognizer.isRecognitionAvailable(this)){speak("Speech recognition is not available on this phone.");return}
+  recognizer?.destroy(); recognizer=SpeechRecognizer.createSpeechRecognizer(this)
+  recognizer?.setRecognitionListener(object:RecognitionListener{
+   override fun onReadyForSpeech(p:Bundle?){listening.value=true;status.value="Listening"}
+   override fun onResults(r:Bundle?){listening.value=false;val txt=r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?:"";if(txt.isNotBlank())handle(txt);else if(micOn.value)listenOnce()}
+   override fun onError(e:Int){listening.value=false;status.value="Standby";if(micOn.value&&e!=SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)scope.launch{delay(600);if(micOn.value)listenOnce()}}
+   override fun onBeginningOfSpeech(){};override fun onRmsChanged(v:Float){};override fun onBufferReceived(b:ByteArray?){}
+   override fun onEndOfSpeech(){listening.value=false};override fun onPartialResults(p:Bundle?){};override fun onEvent(t:Int,p:Bundle?){}
+  })
+  val i=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);putExtra(RecognizerIntent.EXTRA_LANGUAGE,"en-IN");putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false)}
+  recognizer?.startListening(i)
+ }
+ fun stopAll(){micOn.value=false;listening.value=false;recognizer?.stopListening();tts.stop();job?.cancel();task.value="Stopped by you";progress.value=0f;eta.value="--";status.value="Standby"}
+
+ fun runTask(name:String,seconds:Int,block:suspend()->String){
+  job?.cancel(); job=scope.launch{
+   task.value=name; val start=System.currentTimeMillis()
+   val ticker=launch{while(isActive){val el=(System.currentTimeMillis()-start)/1000f;progress.value=min(0.95f,el/max(1,seconds));eta.value="${max(0,seconds-el.toInt())}s left / est ${seconds}s";delay(200)}}
+   try{val out=withContext(Dispatchers.IO){block()};ticker.cancel();progress.value=1f;eta.value="Done in ${((System.currentTimeMillis()-start)/1000)}s";speak(out)}
+   catch(e:CancellationException){ticker.cancel();task.value="Cancelled"}
+   catch(e:Exception){ticker.cancel();progress.value=0f;eta.value="Failed";speak("Sorry sir, that failed: ${e.message}")}
+  }
+ }
+
+ fun openAppByName(q:String):Boolean{
+  val pm=packageManager; val apps=pm.getInstalledApplications(0)
+  val hit=apps.firstOrNull{pm.getApplicationLabel(it).toString().equals(q,true)}?:apps.firstOrNull{pm.getApplicationLabel(it).toString().contains(q,true)}
+  if(hit!=null){val i=pm.getLaunchIntentForPackage(hit.packageName);if(i!=null){startActivity(i);return true}}
+  return false
+ }
+
+ fun handle(raw:String){
+  val cmd=raw.lowercase().trim().removePrefix("jarvis").trim(' ',',')
+  addLog("YOU: $raw"); status.value="Thinking"
+  when{
+   cmd.isEmpty()||cmd=="hello"||cmd=="hi"->{speak("Hello sir. What shall we do?");if(micOn.value)scope.launch{delay(1500);listenOnce()}}
+   "stop"==cmd||cmd.contains("emergency stop")->{stopAll();speak("Stopped, sir.")}
+   cmd.contains("remember that")->{val m=raw.substringAfter("remember that",raw).trim();val old=prefs.getString("memory","")?:"";val nw=(old+"\n• "+m).trim();prefs.edit().putString("memory",nw).apply();memoryText.value=nw;speak("Remembered, sir.")}
+   cmd.contains("what do you remember")||cmd.contains("what were we working")->{speak(if(memoryText.value.isBlank())"Nothing saved yet, sir." else "You asked me to remember: "+memoryText.value.replace("\n"," "))}
+   cmd.contains("forget everything")->{prefs.edit().remove("memory").apply();memoryText.value="";speak("Memory cleared, sir.")}
+   cmd.contains("torch")||cmd.contains("flashlight")->runTask("Flashlight",2){val cm=getSystemService(CameraManager::class.java);val id=cm.cameraIdList.first();torchOn=!cmd.contains("off");cm.setTorchMode(id,torchOn);"Flashlight ${if(torchOn)"on" else "off"}, sir."}
+   cmd.contains("battery")->runTask("Battery check",2){val i=registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED));val lvl=i?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1)?:-1;"Battery is $lvl percent, sir."}
+   cmd.contains("volume up")||cmd.contains("volume down")->runTask("Volume",2){val am=getSystemService(AudioManager::class.java);am.adjustStreamVolume(AudioManager.STREAM_MUSIC,if(cmd.contains("up"))AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,AudioManager.FLAG_SHOW_UI);"Volume adjusted, sir."}
+   cmd.contains("bluetooth")->runTask("Bluetooth settings",3){startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS));"Opening Bluetooth controls, sir. Android does not let normal apps toggle it silently."}
+   cmd.contains("wi-fi")||cmd.contains("wifi")->runTask("Wi-Fi panel",3){startActivity(Intent(Settings.Panel.ACTION_WIFI));"Opening Wi-Fi panel, sir."}
+   cmd.contains("brightness")||cmd.contains("display settings")->runTask("Display settings",3){startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS));"Opening display settings, sir."}
+   cmd.contains("do not disturb")||cmd.contains("dnd")->runTask("Do Not Disturb",3){startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));"Opening Do Not Disturb permission, sir."}
+   cmd.contains("go home")||cmd.contains("home screen")->runTask("Home",2){if(JarvisAccessibilityService.instance?.home()==true)"Home, sir." else {startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));"Home, sir."}}
+   cmd.contains("go back")->runTask("Back",2){if(JarvisAccessibilityService.instance?.back()==true)"Done, sir." else "Enable JARVIS Accessibility Service first, sir."}
+   cmd.contains("read screen")->runTask("Read screen",4){JarvisAccessibilityService.instance?.screenText()?.take(400)?.ifBlank{"Screen is empty."}?:"Enable JARVIS Accessibility Service first, sir."}
+   cmd.startsWith("tap ")||cmd.startsWith("click ")->runTask("Tap on screen",4){val t=cmd.removePrefix("tap ").removePrefix("click ").trim();if(JarvisAccessibilityService.instance?.clickText(t)==true)"Tapped $t, sir." else "I could not find $t on screen, sir."}
+   cmd.contains("alarm")->runTask("Alarm",4){val nums=Regex("\\d+").findAll(cmd).map{it.value.toInt()}.toList();val h=nums.getOrElse(0){7};val m=nums.getOrElse(1){0};startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR,h).putExtra(AlarmClock.EXTRA_MINUTES,m).putExtra(AlarmClock.EXTRA_SKIP_UI,false));"Alarm set for $h:${"%02d".format(m)}, sir."}
+   cmd.contains("timer")->runTask("Timer",4){val n=Regex("\\d+").find(cmd)?.value?.toIntOrNull()?:1;val sec=if(cmd.contains("minute"))n*60 else n;startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH,sec).putExtra(AlarmClock.EXTRA_SKIP_UI,false));"Timer started for $n ${if(cmd.contains("minute"))"minutes" else "seconds"}, sir."}
+   cmd.contains("youtube")&&cmd.contains("search")->runTask("YouTube search",8){val q=cmd.substringAfter("search").replace("for","").trim();startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results?search_query="+Uri.encode(q))));"Searching YouTube for $q, sir. Tap the result you want, or enable Accessibility and say tap, then the title."}
+   cmd.startsWith("search ")->runTask("Web search",5){val q=cmd.removePrefix("search ").trim();startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.google.com/search?q="+Uri.encode(q))));"Searching for $q, sir."}
+   cmd.startsWith("open ")->runTask("Open app",5){val name=cmd.removePrefix("open ").trim();if(openAppByName(name))"Opening $name, sir." else "I could not find an app called $name, sir."}
+   cmd.contains("time")->{speak("Time is "+SimpleDateFormat("h:mm a",Locale.ENGLISH).format(Date())+", sir.")}
+   else->runTask("Gemini thinking",15){askGemini(raw)}
+  }
+ }
+
+ fun askGemini(prompt:String):String{
+  val key=prefs.getString("gemini_key","")?:""
+  if(key.isBlank())return "Add your free Gemini API key in AI Configuration below, sir. Phone commands work without it."
+  val sys="You are JARVIS. Mode=${mode.value}. Calm, short spoken reply, 1-3 sentences unless study/developer. Memory: ${memoryText.value.take(800)}"
+  val body=JSONObject().put("systemInstruction",JSONObject().put("parts",JSONArray().put(JSONObject().put("text",sys))))
+   .put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",prompt))))).toString()
+  val c=URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent").openConnection() as HttpURLConnection
+  c.requestMethod="POST";c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("x-goog-api-key",key);c.doOutput=true;c.connectTimeout=15000;c.readTimeout=30000
+  c.outputStream.use{it.write(body.toByteArray())}
+  val txt=(if(c.responseCode in 200..299)c.inputStream else c.errorStream).bufferedReader().readText()
+  if(c.responseCode !in 200..299)throw Exception("Gemini ${c.responseCode}")
+  return JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+ }
+
+ @Composable fun JarvisUI(){
+  val cyan=Color(0xFF00D4FF); var tab by remember{mutableStateOf("Home")}; var typed by remember{mutableStateOf("")}; var key by remember{mutableStateOf(prefs.getString("gemini_key","")?:"")}
+  val pulse=rememberInfiniteTransition(label="p"); val scale by pulse.animateFloat(0.92f,1.08f,infiniteRepeatable(tween(if(listening.value)500 else 1800),RepeatMode.Reverse),label="s")
+  MaterialTheme(colorScheme=darkColorScheme(primary=cyan,background=Color.Black,surface=Color(0xFF11161D))){
+   Column(Modifier.fillMaxSize().background(Color.Black).padding(16.dp)){
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("J.A.R.V.I.S",color=cyan,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(SimpleDateFormat("h:mm a",Locale.ENGLISH).format(Date()),color=Color.White)}
+    Text(status.value+"  •  "+mode.value,color=Color.Gray)
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical=8.dp)){listOf("Home","Tasks","Memory","Apps","AI","Permissions").forEach{t->Button(onClick={tab=t},colors=ButtonDefaults.buttonColors(containerColor=if(tab==t)cyan else Color.DarkGray),modifier=Modifier.padding(end=6.dp)){Text(t,color=Color.Black)}}}
+    when(tab){
+     "Home"->{
+      Box(Modifier.fillMaxWidth().height(240.dp),contentAlignment=Alignment.Center){
+       Box(Modifier.size(190.dp).scale(scale).clip(CircleShape).background(Brush.radialGradient(listOf(cyan.copy(alpha=.9f),Color(0xFF003B66),Color.Black))).border(2.dp,cyan,CircleShape),contentAlignment=Alignment.Center){Text(if(listening.value)"LISTENING" else "JARVIS",color=Color.White,fontWeight=FontWeight.Bold)}
+      }
+      Text(reply.value,color=Color.White,modifier=Modifier.padding(8.dp))
+      Text("Task: ${task.value}",color=cyan); LinearProgressIndicator(progress={progress.value},modifier=Modifier.fillMaxWidth()); Text(eta.value,color=Color.Gray)
+      Spacer(Modifier.height(12.dp))
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
+       Button(onClick={micOn.value=!micOn.value;if(micOn.value)listenOnce() else stopAll()},colors=ButtonDefaults.buttonColors(containerColor=if(micOn.value)Color.Red else cyan)){Text(if(micOn.value)"🎙 MIC OFF" else "🎙 MIC ON",color=Color.Black)}
+       Button(onClick={listenOnce()}){Text("Talk Once")}
+       Button(onClick={stopAll()},colors=ButtonDefaults.buttonColors(containerColor=Color.DarkGray)){Text("■ STOP")}
+      }
+      Row(Modifier.padding(top=8.dp)){OutlinedTextField(typed,{typed=it},label={Text("Type command")},modifier=Modifier.weight(1f));Button(onClick={if(typed.isNotBlank()){handle(typed);typed=""}}){Text("Send")}}
+      Row(Modifier.horizontalScroll(rememberScrollState()).padding(top=8.dp)){listOf("NORMAL","ASSISTANT","FOCUS","STUDY","DEVELOPER","RESEARCH","AUTOMATION").forEach{m->FilterChip(selected=mode.value==m,onClick={mode.value=m},label={Text(m)},modifier=Modifier.padding(end=6.dp))}}
+     }
+     "Tasks"->LazyColumn{items(log){Text(it,color=Color.White,modifier=Modifier.padding(6.dp))}}
+     "Memory"->{Text(memoryText.value.ifBlank{"No memory saved. Say: Jarvis remember that ..."},color=Color.White);Button(onClick={prefs.edit().remove("memory").apply();memoryText.value=""}){Text("Delete all memory")}}
+     "Apps"->{Text("Say: Open YouTube / Open WhatsApp\nSay: Tap <button name>  (needs Accessibility)\nSay: Read screen",color=Color.White);Button(onClick={startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}){Text("Enable Accessibility")}}
+     "AI"->{OutlinedTextField(key,{key=it},label={Text("Gemini API key (stored only on phone)")},modifier=Modifier.fillMaxWidth());Button(onClick={prefs.edit().putString("gemini_key",key.trim()).apply();speak("Key saved, sir.")}){Text("Save key")};Text("Free key: aistudio.google.com/apikey\nPhone commands work offline. Gemini needs internet.",color=Color.Gray)}
+     else->{Text("Mic: only listens when MIC ON / Talk Once. No secret recording.\nWake word 'Jarvis' always-on is restricted by Android for normal apps; use MIC ON loop in foreground.\nAccessibility: only for tap/read screen when you enable it.",color=Color.White);Button(onClick={startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName")))}){Text("App permissions")}}
+    }
+   }
+  }
+ }
+}
