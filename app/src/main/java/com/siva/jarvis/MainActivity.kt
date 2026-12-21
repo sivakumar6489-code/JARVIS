@@ -126,7 +126,13 @@ class MainActivity:ComponentActivity(){
   val sys="You are JARVIS. Mode=${mode.value}. Calm, short spoken reply, 1-3 sentences unless study/developer. Memory: ${memoryText.value.take(800)}"
   val body=JSONObject().put("systemInstruction",JSONObject().put("parts",JSONArray().put(JSONObject().put("text",sys))))
    .put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",prompt))))).toString()
-  val c=URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent").openConnection() as HttpURLConnection
+  val models=listOf("gemini-3.5-flash-lite","gemini-3.8-flash","gemini-flash-latest")
+var lastErr=""
+for(model in models){ try{ return callGemini(model,key,body) }catch(e:Exception){ lastErr=e.message?:""; if(!lastErr.contains("503")&&!lastErr.contains("429")) throw e } }
+throw Exception(lastErr)
+}
+fun callGemini(model:String,key:String,body:String):String{
+val c=URL("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent").openConnection() as HttpURLConnection
   c.requestMethod="POST";c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("x-goog-api-key",key);c.doOutput=true;c.connectTimeout=15000;c.readTimeout=30000
   c.outputStream.use{it.write(body.toByteArray())}
   val txt=(if(c.responseCode in 200..299)c.inputStream else c.errorStream).bufferedReader().readText()
@@ -138,7 +144,7 @@ class MainActivity:ComponentActivity(){
   val cyan=Color(0xFF00D4FF); var tab by remember{mutableStateOf("Home")}; var typed by remember{mutableStateOf("")}; var key by remember{mutableStateOf(prefs.getString("gemini_key","")?:"")}
   val pulse=rememberInfiniteTransition(label="p"); val scale by pulse.animateFloat(0.92f,1.08f,infiniteRepeatable(tween(if(listening.value)500 else 1800),RepeatMode.Reverse),label="s")
   MaterialTheme(colorScheme=darkColorScheme(primary=cyan,background=Color.Black,surface=Color(0xFF11161D))){
-   Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().padding(16.dp)){
+   Column(Modifier.fillMaxSize().padding(top=36.dp).background(Color.Black).statusBarsPadding().padding(16.dp)){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("J.A.R.V.I.S",color=cyan,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(SimpleDateFormat("h:mm a",Locale.ENGLISH).format(Date()),color=Color.White)}
     Text(status.value+"  •  "+mode.value,color=Color.Gray)
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical=8.dp)){listOf("Home","Tasks","Memory","Apps","AI","Permissions").forEach{t->Button(onClick={tab=t},colors=ButtonDefaults.buttonColors(containerColor=if(tab==t)cyan else Color.DarkGray),modifier=Modifier.padding(end=6.dp)){Text(t,color=Color.Black)}}}
